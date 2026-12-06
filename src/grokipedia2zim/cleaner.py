@@ -1,0 +1,227 @@
+"""Extract and sanitize Grokipedia HTML into clean, lightweight offline HTML."""
+
+from __future__ import annotations
+
+import html as html_lib
+import re
+from urllib.parse import quote, unquote
+
+from bs4 import BeautifulSoup, Comment, Tag
+
+STYLESHEET = """
+:root {
+  --bg: #ffffff;
+  --fg: #1a1a1a;
+  --muted: #595959;
+  --border: #e2e2e2;
+  --link: #0b57d0;
+  --link-visited: #5e35b1;
+  --surface: #f7f7f8;
+  --code-bg: #f1f3f5;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #121212;
+    --fg: #e8e8e8;
+    --muted: #9e9e9e;
+    --border: #2c2c2c;
+    --link: #7ab3ff;
+    --link-visited: #b39ddb;
+    --surface: #1c1c1e;
+    --code-bg: #232326;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 1.5rem 1.25rem 4rem;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Georgia, serif;
+  line-height: 1.68;
+  font-size: 16px;
+}
+main {
+  max-width: 820px;
+  margin: 0 auto;
+}
+h1, h2, h3, h4, h5, h6 {
+  line-height: 1.25;
+  font-weight: 600;
+  margin-top: 1.8em;
+  margin-bottom: 0.6em;
+}
+h1 {
+  font-size: 2rem;
+  margin-top: 0;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid var(--border);
+}
+h2 {
+  font-size: 1.45rem;
+  padding-bottom: 0.25rem;
+  border-bottom: 1px solid var(--border);
+}
+h3 { font-size: 1.18rem; }
+p { margin: 0.85em 0; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:visited { color: var(--link-visited); }
+ul, ol { padding-left: 1.5rem; margin: 0.8em 0; }
+li { margin: 0.35em 0; }
+blockquote {
+  margin: 1rem 0;
+  padding: 0.5rem 1rem;
+  border-left: 3px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+}
+pre, code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  background: var(--code-bg);
+  border-radius: 4px;
+}
+code { padding: 0.12em 0.35em; font-size: 0.9em; }
+pre { padding: 0.9rem 1rem; overflow-x: auto; }
+pre code { padding: 0; background: none; }
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1.2rem 0;
+  font-size: 0.94rem;
+  display: block;
+  overflow-x: auto;
+}
+th, td {
+  border: 1px solid var(--border);
+  padding: 0.5rem 0.65rem;
+  text-align: left;
+  vertical-align: top;
+}
+th { background: var(--surface); font-weight: 600; }
+sup { font-size: 0.75em; line-height: 0; }
+.references {
+  margin-top: 2.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+.references ol { padding-left: 1.6rem; }
+.references li { margin: 0.45rem 0; word-break: break-word; }
+.footer-note {
+  margin-top: 3rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+""".strip()
+
+_REMOVE_TAGS = {"script", "style", "noscript", "button", "svg", "iframe", "form", "input", "nav"}
+_KEEP_ATTRS = {"href", "id", "colspan", "rowspan", "scope", "title", "alt"}
+
+
+_URL_SAFE = "_()-.,'"
+
+def _rewrite_href(href: str) -> str:
+    if href.startswith("/page/"):
+        slug = unquote(href[len("/page/") :]).strip("/")
+        if "#" in slug:
+            page_part, frag = slug.split("#", 1)
+            return f"{quote(page_part, safe=_URL_SAFE)}#{frag}"
+        return quote(slug, safe=_URL_SAFE)
+    return href
+
+
+def extract_clean_article(raw_html: str, fallback_slug: str) -> tuple[str, str]:
+    """Parse raw Grokipedia page HTML and return `(title, clean_body_html)`.
+
+    Strips interactive UI widgets (TTS player, buttons, SVGs, scripts),
+    strips Tailwind utility classes/inline styles, and rewrites `/page/<slug>`
+    links into relative ZIM paths.
+    """
+    soup = BeautifulSoup(raw_html, "lxml")
+
+    # Extract human-readable title
+    title = ""
+    h1 = soup.find("h1")
+    if h1:
+        title = h1.get_text(" ", strip=True)
+    if not title:
+        title_tag = soup.find("title")
+        if title_tag:
+            title = re.sub(r"\s*[—–-]\s*Grokipedia\s*$", "", title_tag.get_text(strip=True))
+    if not title:
+        title = fallback_slug.replace("_", " ")
+
+    article = soup.find("article") or soup.find("main") or soup.body
+    if article is None:
+        return title, f"<h1>{html_lib.escape(title)}</h1><p>No content extracted.</p>"
+
+    # Remove comments
+    for comment in article.find_all(string=lambda t: isinstance(t, Comment)):
+        comment.extract()
+
+    # Remove unwanted interactive/UI elements by id or tag
+    for bad_id in ("tts-player", "tts-listen-btn"):
+        el = article.find(id=bad_id)
+        if el:
+            el.decompose()
+
+    for tag in list(article.find_all(_REMOVE_TAGS)):
+        tag.decompose()
+
+    # Remove images in nopic mode (avoids broken external image requests offline)
+    for img in list(article.find_all("img")):
+        img.decompose()
+
+    # Clean attributes & rewrite internal links
+    for tag in list(article.find_all(True)):
+        if not isinstance(tag, Tag):
+            continue
+        # Mark references section semantically before stripping classes
+        classes = tag.get("class") or []
+        is_ref_section = tag.name == "section" and any("ref" in c for c in classes)
+
+        new_attrs: dict[str, str] = {}
+        for k, v in list(tag.attrs.items()):
+            if k in _KEEP_ATTRS:
+                if k == "href" and isinstance(v, str):
+                    new_attrs["href"] = _rewrite_href(v)
+                elif isinstance(v, str):
+                    new_attrs[k] = v
+        if is_ref_section:
+            new_attrs["class"] = "references"
+        tag.attrs = new_attrs
+
+    # Remove empty divs/spans left over after stripping buttons/SVGs
+    for tag in list(article.find_all(["div", "span"])):
+        if not tag.contents and not tag.get("id"):
+            tag.decompose()
+
+    # Serialize inner HTML of <article>
+    inner = "".join(str(child) for child in article.contents).strip()
+    return title, inner
+
+
+def wrap_page_html(title: str, body_html: str) -> str:
+    """Wrap clean body HTML in a full offline HTML5 document referencing ../assets/style.css."""
+    escaped_title = html_lib.escape(title)
+    return (
+        "<!DOCTYPE html>\n"
+        "<html lang=\"en\">\n"
+        "<head>\n"
+        "  <meta charset=\"utf-8\">\n"
+        "  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+        f"  <title>{escaped_title}</title>\n"
+        "  <link rel=\"stylesheet\" href=\"../assets/style.css\">\n"
+        "</head>\n"
+        "<body>\n"
+        "<main>\n"
+        f"{body_html}\n"
+        "<div class=\"footer-note\">Offline snapshot built with grokipedia2zim.</div>\n"
+        "</main>\n"
+        "</body>\n"
+        "</html>\n"
+    )

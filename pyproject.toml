@@ -1,0 +1,26 @@
+[project]
+name = "grokipedia2zim"
+version = "0.1.0"
+description = "Self-hosted toolkit to archive Grokipedia articles locally and build Kiwix/Project NOMAD .zim files"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [
+    { name = "proto-joe", email = "146137051+proto-joe@users.noreply.github.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "beautifulsoup4>=4.15.0",
+    "click>=8.5.1",
+    "httpx>=0.29.0",
+    "libzim>=4.1.0",
+    "lxml>=6.2.1",
+    "rich>=15.0.0",
+    "zstandard>=0.26.0",
+]
+
+[project.scripts]
+grokipedia2zim = "grokipedia2zim.cli:cli"
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
