@@ -60,7 +60,8 @@ def cmd_sync_urls(ctx: click.Context, concurrency: int, max_sitemaps: int | None
 
 
 @cli.command("fetch")
-@click.option("--rate", default=2.0, show_default=True, help="Max requests per second (be polite!).")
+@click.option("--rate", default=2.0, show_default=True, help="Initial requests per second (be polite!).")
+@click.option("--max-rate", type=float, default=None, help="Ceiling requests/sec for adaptive recovery (defaults to --rate).")
 @click.option("--concurrency", default=4, show_default=True, help="Max concurrent HTTP requests.")
 @click.option("--limit", type=int, default=None, help="Stop after fetching N articles.")
 @click.option("--batch-size", default=50, show_default=True, help="SQLite commit batch size.")
@@ -69,6 +70,7 @@ def cmd_sync_urls(ctx: click.Context, concurrency: int, max_sitemaps: int | None
 def cmd_fetch(
     ctx: click.Context,
     rate: float,
+    max_rate: float | None,
     concurrency: int,
     limit: int | None,
     batch_size: int,
@@ -81,6 +83,7 @@ def cmd_fetch(
             fetch_articles(
                 db,
                 rate=rate,
+                max_rate=max_rate,
                 concurrency=concurrency,
                 limit=limit,
                 batch_size=batch_size,
