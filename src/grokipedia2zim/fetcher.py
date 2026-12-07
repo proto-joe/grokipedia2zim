@@ -1,4 +1,4 @@
-"""Polite, resumable async fetcher with HTTP/2 and adaptive AIMD rate limiting."""
+"""Polite, resumable async fetcher with a continuous worker pool and adaptive AIMD throttling."""
 
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ class AdaptiveTokenBucket:
         self._next_time = 0.0
         self._clean_since = time.monotonic()
         self._clean_streak = 0
+        self._recent_timeouts: list[float] = []
         self.throttle_events = 0
 
     async def acquire(self) -> None:
@@ -54,16 +55,26 @@ class AdaptiveTokenBucket:
     async def on_success(self) -> None:
         async with self._lock:
             self._clean_streak += 1
-            # Slowly recover rate (+0.25 req/s) every 200 clean requests after 60s without throttles
             if (
                 self.rate < self.max_rate
-                and self._clean_streak >= 200
-                and (time.monotonic() - self._clean_since) >= 60.0
+                and self._clean_streak >= 300
+                and (time.monotonic() - self._clean_since) >= 90.0
             ):
                 self.rate = min(self.max_rate, round(self.rate + 0.25, 2))
                 self._clean_streak = 0
 
-    async def on_throttle(self, status_code: int) -> float:
+    async def on_timeout(self) -> bool:
+        """Track timeouts; only throttle if >= 4 timeouts occur within 60 seconds."""
+        async with self._lock:
+            now = time.monotonic()
+            self._recent_timeouts = [t for t in self._recent_timeouts if now - t < 60.0]
+            self._recent_timeouts.append(now)
+            if len(self._recent_timeouts) >= 4:
+                self._recent_timeouts.clear()
+                return True
+            return False
+
+    async def on_throttle(self, reason: str) -> float:
         async with self._lock:
             self.throttle_events += 1
             self._clean_streak = 0
@@ -71,7 +82,7 @@ class AdaptiveTokenBucket:
             new_rate = max(self.min_rate, round(self.rate * 0.65, 2))
             if new_rate < self.rate:
                 console.print(
-                    f"[bold yellow]HTTP {status_code} detected — auto-throttling rate "
+                    f"[bold yellow]{reason} — auto-throttling rate "
                     f"{self.rate:.2f} -> {new_rate:.2f} req/s[/bold yellow]"
                 )
                 self.rate = new_rate
@@ -84,10 +95,10 @@ async def fetch_articles(
     max_rate: float | None = None,
     concurrency: int = 4,
     limit: int | None = None,
-    batch_size: int = 50,
+    batch_size: int = 100,
     retry_errors: bool = False,
 ) -> dict[str, int]:
-    """Fetch pending URLs from `db` using HTTP/2 + adaptive rate limiting."""
+    """Fetch pending URLs from `db` using a continuous worker pool + adaptive rate limiting."""
     stop_event = asyncio.Event()
 
     def _handle_sigint() -> None:
@@ -111,7 +122,6 @@ async def fetch_articles(
         return {"fetched": 0, "not_found": 0, "errors": 0, "throttles": 0}
 
     bucket = AdaptiveTokenBucket(initial_rate=rate, min_rate=1.0, max_rate=max_rate)
-    sem = asyncio.Semaphore(concurrency)
     backoff_until = 0.0
     backoff_lock = asyncio.Lock()
 
@@ -120,66 +130,123 @@ async def fetch_articles(
         "Accept": "text/html,application/xhtml+xml",
         "Accept-Language": "en-US,en;q=0.9",
     }
-    limits = httpx.Limits(max_connections=concurrency + 4, max_keepalive_connections=concurrency)
+    limits = httpx.Limits(
+        max_connections=concurrency + 4,
+        max_keepalive_connections=concurrency,
+    )
+
+    work_q: asyncio.Queue[tuple[str, str] | None] = asyncio.Queue(maxsize=concurrency * 4)
+    result_q: asyncio.Queue[tuple | None] = asyncio.Queue()
+    in_flight_slugs: set[str] = set()
 
     fetched = 0
     not_found = 0
     errors = 0
 
-    async def fetch_one(client: httpx.AsyncClient, slug: str, url: str):
-        nonlocal backoff_until
-        async with sem:
-            for attempt in range(4):
-                if stop_event.is_set():
-                    return None
-                now = time.monotonic()
-                if backoff_until > now:
-                    await asyncio.sleep(backoff_until - now)
-
-                await bucket.acquire()
-                if stop_event.is_set():
-                    return None
-
-                try:
-                    resp = await client.get(url)
-                    ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-                    if resp.status_code == 200:
-                        await bucket.on_success()
-                        title, clean_html = extract_clean_article(resp.text, slug)
-                        return ("ok", slug, title, clean_html, ts)
-
-                    if resp.status_code in (404, 410):
-                        await bucket.on_success()
-                        return ("not_found", slug, f"HTTP {resp.status_code}", ts)
-
-                    if resp.status_code in (403, 429, 500, 502, 503, 504):
-                        if resp.status_code in (403, 429):
-                            await bucket.on_throttle(resp.status_code)
-                        retry_after = resp.headers.get("Retry-After")
-                        delay = (
-                            float(retry_after)
-                            if retry_after and retry_after.isdigit()
-                            else (8.0 * (2**attempt))
-                        )
-                        async with backoff_lock:
-                            backoff_until = max(backoff_until, time.monotonic() + delay)
-                        if attempt == 3:
-                            return ("error", slug, f"HTTP {resp.status_code}", ts)
-                        await asyncio.sleep(delay)
+    async def producer() -> None:
+        queued = 0
+        try:
+            while not stop_event.is_set() and queued < target:
+                # Fetch more than batch_size so we can filter out slugs currently in flight
+                fetch_n = min(max(batch_size * 2, concurrency * 4), target - queued + len(in_flight_slugs))
+                rows = db.next_pending(batch_size=fetch_n, include_errors=retry_errors)
+                added = 0
+                for slug, url in rows:
+                    if stop_event.is_set() or queued >= target:
+                        break
+                    if slug in in_flight_slugs:
                         continue
+                    in_flight_slugs.add(slug)
+                    await work_q.put((slug, url))
+                    queued += 1
+                    added += 1
+                if added == 0:
+                    if not in_flight_slugs:
+                        break
+                    await asyncio.sleep(0.25)
+        finally:
+            for _ in range(concurrency):
+                await work_q.put(None)
 
-                    return ("error", slug, f"HTTP {resp.status_code}", ts)
+    async def worker(client: httpx.AsyncClient) -> None:
+        nonlocal backoff_until
+        while True:
+            item = await work_q.get()
+            if item is None:
+                work_q.task_done()
+                return
+            slug, url = item
+            try:
+                res = None
+                for attempt in range(4):
+                    if stop_event.is_set():
+                        break
+                    now = time.monotonic()
+                    if backoff_until > now:
+                        await asyncio.sleep(backoff_until - now)
 
-                except Exception as exc:
-                    ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
-                    if attempt == 3:
-                        return ("error", slug, f"{type(exc).__name__}: {exc}", ts)
-                    await asyncio.sleep(2.0 * (2**attempt))
-            return None
+                    await bucket.acquire()
+                    if stop_event.is_set():
+                        break
+
+                    try:
+                        resp = await client.get(url)
+                        ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+                        if resp.status_code == 200:
+                            await bucket.on_success()
+                            title, clean_html = await asyncio.to_thread(
+                                extract_clean_article, resp.text, slug
+                            )
+                            res = ("ok", slug, title, clean_html, ts)
+                            break
+
+                        if resp.status_code in (404, 410):
+                            await bucket.on_success()
+                            res = ("not_found", slug, f"HTTP {resp.status_code}", ts)
+                            break
+
+                        if resp.status_code in (403, 429, 500, 502, 503, 504):
+                            if resp.status_code in (403, 429):
+                                await bucket.on_throttle(f"HTTP {resp.status_code}")
+                            retry_after = resp.headers.get("Retry-After")
+                            delay = (
+                                float(retry_after)
+                                if retry_after and retry_after.isdigit()
+                                else (8.0 * (2**attempt))
+                            )
+                            async with backoff_lock:
+                                backoff_until = max(backoff_until, time.monotonic() + delay)
+                            if attempt == 3:
+                                res = ("error", slug, f"HTTP {resp.status_code}", ts)
+                                break
+                            await asyncio.sleep(delay)
+                            continue
+
+                        res = ("error", slug, f"HTTP {resp.status_code}", ts)
+                        break
+
+                    except Exception as exc:
+                        ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                        if isinstance(exc, httpx.TimeoutException):
+                            if await bucket.on_timeout():
+                                await bucket.on_throttle("Timeout cluster")
+                                async with backoff_lock:
+                                    backoff_until = max(backoff_until, time.monotonic() + 15.0)
+                        if attempt == 3:
+                            res = ("error", slug, f"{type(exc).__name__}: {exc}", ts)
+                            break
+                        await asyncio.sleep(2.0 * (2**attempt))
+
+                if res is not None:
+                    await result_q.put(res)
+                else:
+                    in_flight_slugs.discard(slug)
+            finally:
+                work_q.task_done()
 
     async with httpx.AsyncClient(
-        headers=headers, timeout=30.0, follow_redirects=True, limits=limits, http2=True
+        headers=headers, timeout=15.0, follow_redirects=True, limits=limits, http2=False
     ) as client:
         with Progress(
             SpinnerColumn(),
@@ -199,34 +266,54 @@ async def fetch_articles(
             task = progress.add_task(
                 "Fetching articles", total=target, ok=0, nf=0, err=0, rate=bucket.rate
             )
-            processed = 0
 
-            while not stop_event.is_set() and processed < target:
-                to_take = min(batch_size, target - processed)
-                batch = db.next_pending(batch_size=to_take, include_errors=retry_errors)
-                if not batch:
-                    break
+            async def writer() -> None:
+                nonlocal fetched, not_found, errors
+                processed = 0
+                ok_buf: list[tuple[str, str, str, str]] = []
+                err_buf: list[tuple[str, str, str, str]] = []
+                last_flush = time.monotonic()
 
-                results = await asyncio.gather(*(fetch_one(client, slug, url) for slug, url in batch))
+                def flush() -> None:
+                    nonlocal last_flush
+                    if ok_buf:
+                        db.save_article_batch(ok_buf)
+                        for slug, *_ in ok_buf:
+                            in_flight_slugs.discard(slug)
+                        ok_buf.clear()
+                    if err_buf:
+                        db.mark_errors(err_buf)
+                        for *_, slug in err_buf:
+                            in_flight_slugs.discard(slug)
+                        err_buf.clear()
+                    last_flush = time.monotonic()
 
-                ok_rows = []
-                err_rows = []
-                for res in results:
-                    if res is None:
+                while True:
+                    try:
+                        res = await asyncio.wait_for(result_q.get(), timeout=2.0)
+                    except asyncio.TimeoutError:
+                        if ok_buf or err_buf:
+                            flush()
                         continue
+
+                    if res is None:
+                        flush()
+                        return
+
                     kind = res[0]
                     if kind == "ok":
                         _, slug, title, clean_html, ts = res
-                        ok_rows.append((slug, title, clean_html, ts))
+                        ok_buf.append((slug, title, clean_html, ts))
                         fetched += 1
                     elif kind == "not_found":
                         _, slug, msg, ts = res
-                        err_rows.append(("not_found", msg, ts, slug))
+                        err_buf.append(("not_found", msg, ts, slug))
                         not_found += 1
                     else:
                         _, slug, msg, ts = res
-                        err_rows.append(("error", msg, ts, slug))
+                        err_buf.append(("error", msg, ts, slug))
                         errors += 1
+
                     processed += 1
                     progress.update(
                         task,
@@ -237,10 +324,17 @@ async def fetch_articles(
                         rate=bucket.rate,
                     )
 
-                if ok_rows:
-                    db.save_article_batch(ok_rows)
-                if err_rows:
-                    db.mark_errors(err_rows)
+                    if (len(ok_buf) + len(err_buf)) >= batch_size or (time.monotonic() - last_flush) >= 5.0:
+                        flush()
+
+            prod_task = asyncio.create_task(producer())
+            worker_tasks = [asyncio.create_task(worker(client)) for _ in range(concurrency)]
+            writer_task = asyncio.create_task(writer())
+
+            await prod_task
+            await asyncio.gather(*worker_tasks)
+            await result_q.put(None)
+            await writer_task
 
     return {
         "fetched": fetched,
