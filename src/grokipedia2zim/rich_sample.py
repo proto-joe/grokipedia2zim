@@ -16,8 +16,17 @@ from grokipedia2zim.cleaner import STYLESHEET, wrap_page_html
 from grokipedia2zim.zim_builder import _StaticItem
 from grokipedia2zim.zimurl import article_href
 
-PAGES = ["Paris", "Albert_Einstein", "Earth"]
-KEEP_CLASSES = {"infobox", "ib-row", "font-bold", "font-medium", "italic", "font-serif"}
+PAGES = ["Paris", "Albert_Einstein", "Earth", "London", "United_States"]
+KEEP_CLASSES = {
+    "infobox",
+    "ib-row",
+    "font-bold",
+    "font-medium",
+    "italic",
+    "font-serif",
+    "ref-row",
+    "ref-num",
+}
 EXTRA_CSS = """
 strong, b, .font-bold { font-weight: 700; }
 .font-medium { font-weight: 600; }
@@ -61,9 +70,56 @@ figcaption {
 }
 img { max-width: 100%; height: auto; }
 thead th { background: var(--surface); }
+aside.infobox > div:first-child {
+  text-align: center;
+  font-weight: 600;
+  padding: 0.55rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+ol.references {
+  margin-top: 0.5rem;
+  padding-left: 0;
+  list-style: none;
+  column-count: 2;
+  column-gap: 2rem;
+}
+.ref-row {
+  display: grid;
+  grid-template-columns: 2rem 1fr;
+  gap: 0.4rem 0.6rem;
+  break-inside: avoid;
+  padding: 0.45rem 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.84rem;
+}
+.ref-num { color: var(--muted); text-decoration: none; }
 """
 
 ROOT = Path(".")
+
+
+def _flatten_citations(root: Tag) -> None:
+    """Grokipedia wraps each note as sup > a > sup > a. Keep the inner one."""
+    changed = True
+    while changed:
+        changed = False
+        for sup in list(root.find_all("sup")):
+            anchor = sup.find("a", recursive=False)
+            inner = anchor.find("sup", recursive=False) if anchor else None
+            if inner is None:
+                continue
+            sup.replace_with(inner)
+            changed = True
+            break
+
+
+def _drop_chrome(root: Tag) -> None:
+    for node in list(root.find_all(string=lambda text: isinstance(text, str) and "Fact-checked by Grok" in text)):
+        span = node.find_parent("span")
+        if span:
+            span.decompose()
+    for tag in list(root.find_all(class_=lambda value: value and "ref-num-arrow" in value)):
+        tag.decompose()
 
 
 def _keep_class(tag: Tag) -> str:
@@ -94,6 +150,8 @@ def _clean(html: str, slug: str, image_map: dict[str, str]) -> tuple[str, str]:
             el.decompose()
     for tag in list(root.find_all(["script", "style", "noscript", "button", "svg", "iframe", "form", "input", "nav"])):
         tag.decompose()
+    _drop_chrome(root)
+    _flatten_citations(root)
 
     for tag in list(root.find_all(True)):
         if not isinstance(tag, Tag):
@@ -113,6 +171,8 @@ def _clean(html: str, slug: str, image_map: dict[str, str]) -> tuple[str, str]:
                 target, frag = target.split("#", 1)
                 frag = "#" + frag
             new_attrs["href"] = article_href(target, slug) + frag
+        if tag.name == "ol" and tag.find(class_="ref-row"):
+            new_attrs["class"] = "references"
         if tag.name == "img" and "src" in new_attrs:
             local = image_map.get(new_attrs["src"])
             if local:
