@@ -86,3 +86,15 @@ These were stored as not-found, not as errors, because the origin returned HTTP 
 ## Separate from this bug
 
 The first full fetch also recorded 1,176 HTTP 525 responses and 8 read timeouts, none of them on these titles. A single retry on 10 December 2026 saved all 1,184 of those pages. They were transient and are not part of this sitemap report.
+
+## Remaining not-found audit
+
+On 10 December 2026 the remaining 45,446 not-found sitemap titles were checked for another encoding miss.
+
+- 38,578 are all-digit ids such as `07040003`. Sampled pages return HTTP 404.
+- 933 end in `_(book)`. Sampled pages return HTTP 404.
+- Titles that still contain `?`, `/`, `%2f`, or non-ASCII characters were requested again with the current encoder and with a stricter encoding. They still return HTTP 404, including `99_and_44/100%_Dead` and `Why_Does_E=mc²?`.
+- One backslash title, `TBWA\Chiat\Day`, is a real article when `\` is encoded as `%5C`. The fetcher already does that. It is saved.
+- Eight ordinary `2021_` / `2022_` titles and `Fine_Young_Cannibals_(album)` also exist and are saved. They are not an encoding bug. The sitemap URL was already plain, and the page was missing or returned 404 during the original fetch.
+
+After that pass: 5,811,689 fetched, 45,436 not-found, 0 errors.
