@@ -9,7 +9,7 @@ import zlib
 from datetime import date
 from pathlib import Path
 from typing import Iterable
-from urllib.parse import quote
+from .zimurl import article_href, article_path, stylesheet_href
 
 from libzim.writer import Creator, Hint, Item, StringProvider
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
@@ -17,9 +17,6 @@ from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeEl
 from . import __version__
 from .cleaner import STYLESHEET, wrap_page_html
 from .db import ArchiveDB
-
-_URL_SAFE = "_()-.,'"
-
 
 class _StaticItem(Item):
     def __init__(
@@ -105,7 +102,7 @@ def _make_icon_png(size: int = 48) -> bytes:
 
 def _render_index_page(total_articles: int, sample_links: list[tuple[str, str]], build_date: str) -> str:
     items_html = "\n".join(
-        f'  <li><a href="{quote(slug, safe=_URL_SAFE)}">{html_lib.escape(title)}</a></li>'
+        f'  <li><a href="{article_href(slug)}">{html_lib.escape(title)}</a></li>'
         for slug, title in sample_links
     )
     body = (
@@ -141,7 +138,7 @@ def _write_zim(
     creator.config_indexing(fulltext_index, "eng")
 
     with creator:
-        creator.set_mainpath("A/index.html")
+        creator.set_mainpath("index.html")
         creator.add_metadata("Name", "grokipedia_en_nopic")
         creator.add_metadata("Title", title)
         creator.add_metadata("Creator", "Grokipedia (local archive)")
@@ -172,13 +169,18 @@ def _write_zim(
         ) as progress:
             task = progress.add_task("Packing ZIM archive", total=total_hint)
             for slug, art_title, body_html in articles_iter:
-                zim_slug = quote(slug, safe=_URL_SAFE)
-                path = f"A/{zim_slug}"
+                # Same as a Wikipedia ZIM: the path is the article id.
+                # Libzim files it under namespace A.
+                path = article_path(slug)
                 if path in seen_paths:
                     continue
                 seen_paths.add(path)
 
-                full_html = wrap_page_html(art_title, body_html)
+                full_html = body_html.replace(
+                    'href="../assets/style.css"',
+                    f'href="{stylesheet_href(slug)}"',
+                    1,
+                )
                 creator.add_item(
                     _StaticItem(
                         path=path,
@@ -196,11 +198,11 @@ def _write_zim(
         index_html = _render_index_page(count, sample_links, today)
         creator.add_item(
             _StaticItem(
-                path="A/index.html",
+                path="index.html",
                 title="Grokipedia",
                 content=index_html,
                 mimetype="text/html",
-                front_article=False,
+                front_article=True,
             )
         )
 

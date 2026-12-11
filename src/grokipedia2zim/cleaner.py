@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import html as html_lib
 import re
-from urllib.parse import quote, unquote
+from urllib.parse import unquote
+
+from .zimurl import article_href, stylesheet_href
 
 from bs4 import BeautifulSoup, Comment, Tag
 
@@ -122,15 +124,14 @@ _REMOVE_TAGS = {"script", "style", "noscript", "button", "svg", "iframe", "form"
 _KEEP_ATTRS = {"href", "id", "colspan", "rowspan", "scope", "title", "alt"}
 
 
-_URL_SAFE = "_()-.,'"
-
-def _rewrite_href(href: str) -> str:
+def _rewrite_href(href: str, source_slug: str) -> str:
     if href.startswith("/page/"):
-        slug = unquote(href[len("/page/") :]).strip("/")
+        slug = unquote(href[len("/page/"):])
+        frag = ""
         if "#" in slug:
-            page_part, frag = slug.split("#", 1)
-            return f"{quote(page_part, safe=_URL_SAFE)}#{frag}"
-        return quote(slug, safe=_URL_SAFE)
+            slug, frag = slug.split("#", 1)
+            frag = "#" + frag
+        return article_href(slug, source_slug) + frag
     return href
 
 
@@ -188,7 +189,7 @@ def extract_clean_article(raw_html: str, fallback_slug: str) -> tuple[str, str]:
         for k, v in list(tag.attrs.items()):
             if k in _KEEP_ATTRS:
                 if k == "href" and isinstance(v, str):
-                    new_attrs["href"] = _rewrite_href(v)
+                    new_attrs["href"] = _rewrite_href(v, fallback_slug)
                 elif isinstance(v, str):
                     new_attrs[k] = v
         if is_ref_section:
@@ -205,9 +206,10 @@ def extract_clean_article(raw_html: str, fallback_slug: str) -> tuple[str, str]:
     return title, inner
 
 
-def wrap_page_html(title: str, body_html: str) -> str:
-    """Wrap clean body HTML in a full offline HTML5 document referencing ../assets/style.css."""
+def wrap_page_html(title: str, body_html: str, source_slug: str = "") -> str:
+    """Wrap clean body HTML in a full offline HTML5 document."""
     escaped_title = html_lib.escape(title)
+    css = stylesheet_href(source_slug)
     return (
         "<!DOCTYPE html>\n"
         "<html lang=\"en\">\n"
@@ -215,7 +217,7 @@ def wrap_page_html(title: str, body_html: str) -> str:
         "  <meta charset=\"utf-8\">\n"
         "  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
         f"  <title>{escaped_title}</title>\n"
-        "  <link rel=\"stylesheet\" href=\"../assets/style.css\">\n"
+        f"  <link rel=\"stylesheet\" href=\"{css}\">\n"
         "</head>\n"
         "<body>\n"
         "<main>\n"
