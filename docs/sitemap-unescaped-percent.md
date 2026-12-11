@@ -65,6 +65,21 @@ Still HTTP 404 after encoding (not the percent-sign bug):
 - `99_and_44/100%_Dead`
 - `Who_the_$&%_Is_Jackson_Pollock`
 
+## Question marks and slashes in the same sitemap URLs
+
+`<loc>` values also leave `?` and `/` raw inside the article title. Those are not query strings or extra path segments. Requesting them raw returns HTTP 404. Encoding them returns HTTP 200.
+
+- `https://grokipedia.com/page/(How_Much_Is)_That_Doggie_in_the_Window?` returns HTTP 404
+- `https://grokipedia.com/page/(How_Much_Is)_That_Doggie_in_the_Window%3F` returns HTTP 200
+- `https://grokipedia.com/page/0_to_100_/_The_Catch_Up` returns HTTP 404
+- `https://grokipedia.com/page/0_to_100_%2F_The_Catch_Up` returns HTTP 200
+- `https://grokipedia.com/page//dev/random` returns HTTP 404
+- `https://grokipedia.com/page/%2Fdev%2Frandom` returns HTTP 200
+
+Parsing the sitemap loc with a normal URL parser also drops everything after `?`, so the stored slug was only the text before the question mark. The fetcher now takes the raw title from the sitemap loc and percent-encodes `%`, `?`, `#`, and `/`.
+
+On 10 December 2026, 2,337 not-found rows whose raw sitemap title contained `?`, `/`, `#`, or `%` were requested again with that encoding. 2,239 fetched. 98 still return HTTP 404 with the encoded URL, including `"Ain't_I_right?"_colloquial_expression` and some slash titles that also contain an en dash.
+
 ## Separate from this bug
 
 The first full fetch also recorded 1,176 HTTP 525 responses and 8 read timeouts, none of them on percent-sign titles. A single retry on 10 December 2026 saved all 1,184 of those pages. They were transient and are not part of the sitemap report.

@@ -25,17 +25,27 @@ from .db import ArchiveDB
 USER_AGENT = "grokipedia2zim/0.1 (personal offline archive)"
 
 def article_request_url(slug: str, stored_url: str) -> str:
-    """Build a fetchable article URL from the decoded sitemap slug.
+    """Build a fetchable article URL from the raw sitemap loc.
 
-    Grokipedia sitemap <loc> values contain a literal % for titles
-    such as 99% Invisible (/page/99%_Invisible). That is not a valid
-    URL, and the origin returns HTTP 400. Percent-encode the slug
-    (% -> %25). / and a few title characters Grokipedia accepts
-    raw are left as-is.
+    Grokipedia sitemap <loc> values leave reserved characters raw inside the
+    article title. A literal % is an invalid escape (HTTP 400). A literal ?
+    is parsed as the start of a query string, and a literal / is parsed as
+    another path segment, so the origin returns HTTP 404 for a page that
+    exists. Percent-encode those characters. Parentheses, apostrophes,
+    commas, ampersands, and a few other title characters are left as-is
+    because Grokipedia serves them that way.
     """
-    parts = urlsplit(stored_url or "")
-    path = "/page/" + quote(slug, safe="/()$&")
-    return urlunsplit((parts.scheme or "https", parts.netloc or "grokipedia.com", path, "", ""))
+    raw = stored_url or ""
+    marker = "/page/"
+    idx = raw.find(marker)
+    if idx == -1:
+        base = "https://grokipedia.com"
+        title = slug
+    else:
+        base = raw[:idx]
+        title = raw[idx + len(marker) :] or slug
+    encoded = quote(title, safe="()$&',;!=")
+    return f"{base}{marker}{encoded}"
 
 
 console = Console()
