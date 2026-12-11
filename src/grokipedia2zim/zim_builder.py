@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import html as html_lib
 import json
-import struct
-import zlib
 from datetime import date
 from pathlib import Path
 from typing import Iterable
@@ -53,51 +51,9 @@ class _StaticItem(Item):
         }
 
 
-def _make_icon_png(size: int = 48) -> bytes:
-    """Generate a clean 48x48 dark-indigo PNG icon with a stylized white G."""
-    bg = (24, 28, 48, 255)
-    fg = (240, 244, 255, 255)
-    accent = (102, 163, 255, 255)
-
-    rows = []
-    cx = cy = (size - 1) / 2.0
-    r_outer = size * 0.36
-    r_inner = size * 0.23
-    for y in range(size):
-        row = bytearray([0])
-        for x in range(size):
-            dx = x - cx
-            dy = y - cy
-            dist = (dx * dx + dy * dy) ** 0.5
-            in_ring = r_inner <= dist <= r_outer
-            is_gap = dx > 0 and -size * 0.16 < dy < 0
-            is_bar = (0 <= dx <= r_outer) and (0 <= dy <= size * 0.08)
-            if (in_ring and not is_gap) or is_bar:
-                px = fg
-            elif r_outer < dist <= r_outer + 3.0:
-                px = accent
-            else:
-                px = bg
-            row.extend(px)
-        rows.append(bytes(row))
-
-    raw = b"".join(rows)
-
-    def chunk(tag: bytes, data: bytes) -> bytes:
-        return (
-            struct.pack(">I", len(data))
-            + tag
-            + data
-            + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-        )
-
-    ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", ihdr)
-        + chunk(b"IDAT", zlib.compress(raw, 9))
-        + chunk(b"IEND", b"")
-    )
+def _icon_png() -> bytes:
+    """48px Grokipedia mark from the site favicon (white Grok G on black)."""
+    return (Path(__file__).parent / "assets" / "icon-48.png").read_bytes()
 
 
 def _render_index_page(total_articles: int, sample_links: list[tuple[str, str]], build_date: str) -> str:
@@ -148,7 +104,7 @@ def _write_zim(
         creator.add_metadata("Language", "eng")
         creator.add_metadata("Tags", "_category:encyclopedia;_pictures:no")
         creator.add_metadata("Scraper", f"grokipedia2zim {__version__}")
-        creator.add_illustration(_make_icon_png(48), 48)
+        creator.add_illustration(_icon_png(), 48)
 
         creator.add_item(
             _StaticItem(
