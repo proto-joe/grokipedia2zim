@@ -24,6 +24,10 @@ from .db import ArchiveDB
 
 USER_AGENT = "grokipedia2zim/0.1 (personal offline archive)"
 
+# Fixed and tested 10 Dec 2026. Encoding raw %, ?, #, and / in the sitemap
+# title recovered 32 of 34 percent-sign pages (those return HTTP 400 when
+# raw) and 2,239 of 2,337 not-found rows whose title contained ?, /, #, or
+# %. Report and examples: docs/sitemap-unescaped-percent.md.
 def article_request_url(slug: str, stored_url: str) -> str:
     """Build a fetchable article URL from the raw sitemap loc.
 

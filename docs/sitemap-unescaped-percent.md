@@ -1,26 +1,38 @@
-# Grokipedia sitemap: literal percent signs in article URLs
+# Grokipedia sitemap: reserved characters left raw in article URLs
 
 Note for this repo, and the report to send to xAI.
 This repository still contains code only. No article HTML is included here.
 
 ## What is wrong
 
-Public sitemap files under `https://assets.grokipedia.com/sitemap/sitemap-index.xml` list some article URLs with a raw `%` character in `<loc>`. That is not a valid URL. Requesting the sitemap string returns **HTTP 400**. The same article returns **HTTP 200** when the percent sign is encoded as `%25`.
+Public sitemap files under `https://assets.grokipedia.com/sitemap/sitemap-index.xml` put characters in `<loc>` that are not safe to leave raw in a URL. There is no site-wide technical feedback form for this. Article "Suggest edit" does not apply to sitemap URLs.
 
-Example:
+Three characters showed up in the December 2026 sitemap:
 
-- Sitemap / broken: `https://grokipedia.com/page/99%_Invisible` returns HTTP 400
+- A raw `%` is not a valid escape. The origin returns **HTTP 400**. Encoding it as `%25` returns **HTTP 200**.
+- A raw `?` is read as the start of a query string, and everything after it is dropped. The origin returns **HTTP 404** for an article that exists. Encoding it as `%3F` returns **HTTP 200**.
+- A raw `/` is read as another path segment. The origin returns **HTTP 404**. Encoding it as `%2F` returns **HTTP 200**.
+
+Examples:
+
+- Broken: `https://grokipedia.com/page/99%_Invisible` returns HTTP 400
 - Working: `https://grokipedia.com/page/99%25_Invisible` returns HTTP 200
-
-There is no site-wide technical feedback form for this. Article "Suggest edit" does not apply to sitemap URLs.
+- Broken: `https://grokipedia.com/page/(How_Much_Is)_That_Doggie_in_the_Window?` returns HTTP 404
+- Working: `https://grokipedia.com/page/(How_Much_Is)_That_Doggie_in_the_Window%3F` returns HTTP 200
+- Broken: `https://grokipedia.com/page/0_to_100_/_The_Catch_Up` returns HTTP 404
+- Working: `https://grokipedia.com/page/0_to_100_%2F_The_Catch_Up` returns HTTP 200
+- Broken: `https://grokipedia.com/page//dev/random` returns HTTP 404
+- Working: `https://grokipedia.com/page/%2Fdev%2Frandom` returns HTTP 200
 
 ## What this toolkit does
 
-`article_request_url()` in `src/grokipedia2zim/fetcher.py` keeps the decoded slug from the sitemap and percent-encodes it before the request (`%` becomes `%25`). `/`, `()`, `$`, and `&` are left as-is, which matches URLs Grokipedia actually serves. Future `sync-urls` and `fetch` runs apply this automatically. The raw sitemap `<loc>` stays in `state.db` so the bad URL is still visible.
+`article_request_url()` in `src/grokipedia2zim/fetcher.py` takes the raw title from the sitemap `<loc>` and percent-encodes `%`, `?`, `#`, and `/` before the request. Parentheses, apostrophes, commas, and ampersands are left as written, because Grokipedia serves those literally. The raw sitemap `<loc>` stays in `state.db`.
 
-## Pages affected in the December 2026 sitemap
+This was fixed and tested on 10 December 2026. The code comment on `article_request_url()` records that. The counts below are the test.
 
-34 slugs contained a literal `%`. After the encoding fix, on 10 December 2026:
+## Percent-sign pages
+
+34 slugs contained a literal `%`. After encoding `%` as `%25`:
 
 - 32 fetched successfully
 - 2 still return HTTP 404 with the encoded URL, so those sitemap entries do not currently resolve
@@ -60,26 +72,17 @@ Fetched:
 - `The_1%_Club`
 - `Top_1%_of_earners`
 
-Still HTTP 404 after encoding (not the percent-sign bug):
+Still HTTP 404 after encoding:
 
 - `99_and_44/100%_Dead`
 - `Who_the_$&%_Is_Jackson_Pollock`
 
-## Question marks and slashes in the same sitemap URLs
+## Question marks and slashes
 
-`<loc>` values also leave `?` and `/` raw inside the article title. Those are not query strings or extra path segments. Requesting them raw returns HTTP 404. Encoding them returns HTTP 200.
+These were stored as not-found, not as errors, because the origin returned HTTP 404 for the unencoded sitemap URL. A normal URL parser also cut the slug at `?`, so the saved name was only the text before the question mark.
 
-- `https://grokipedia.com/page/(How_Much_Is)_That_Doggie_in_the_Window?` returns HTTP 404
-- `https://grokipedia.com/page/(How_Much_Is)_That_Doggie_in_the_Window%3F` returns HTTP 200
-- `https://grokipedia.com/page/0_to_100_/_The_Catch_Up` returns HTTP 404
-- `https://grokipedia.com/page/0_to_100_%2F_The_Catch_Up` returns HTTP 200
-- `https://grokipedia.com/page//dev/random` returns HTTP 404
-- `https://grokipedia.com/page/%2Fdev%2Frandom` returns HTTP 200
-
-Parsing the sitemap loc with a normal URL parser also drops everything after `?`, so the stored slug was only the text before the question mark. The fetcher now takes the raw title from the sitemap loc and percent-encodes `%`, `?`, `#`, and `/`.
-
-On 10 December 2026, 2,337 not-found rows whose raw sitemap title contained `?`, `/`, `#`, or `%` were requested again with that encoding. 2,239 fetched. 98 still return HTTP 404 with the encoded URL, including `"Ain't_I_right?"_colloquial_expression` and some slash titles that also contain an en dash.
+2,337 not-found rows whose raw sitemap title contained `?`, `/`, `#`, or `%` were requested again with the encoding above. 2,239 fetched. 98 still return HTTP 404 with the encoded URL, including `"Ain't_I_right?"_colloquial_expression` and some slash titles that also contain an en dash.
 
 ## Separate from this bug
 
-The first full fetch also recorded 1,176 HTTP 525 responses and 8 read timeouts, none of them on percent-sign titles. A single retry on 10 December 2026 saved all 1,184 of those pages. They were transient and are not part of the sitemap report.
+The first full fetch also recorded 1,176 HTTP 525 responses and 8 read timeouts, none of them on these titles. A single retry on 10 December 2026 saved all 1,184 of those pages. They were transient and are not part of this sitemap report.

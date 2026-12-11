@@ -73,7 +73,7 @@ If you already have a local `grokipedia_scrape.ndjson` file (e.g. from an academ
 uv run grokipedia2zim build-from-ndjson /path/to/grokipedia_scrape.ndjson --output output/grokipedia_v0.1.zim
 ```
 
-## Known issue: unescaped percent signs in sitemaps
+## Known issue: raw %, ?, and / in sitemap URLs
 
 Grokipedia sitemap loc values sometimes contain a raw percent sign, question mark, or slash in the article title. A raw `%` returns HTTP 400. A raw `?` or `/` is read as a query string or extra path segment and returns HTTP 404, even when the article exists (`Window?` needs `Window%3F`, and `0_to_100_/_The_Catch_Up` needs `%2F`). The fetcher encodes those characters before each request. The affected titles and the note to send xAI are in docs/sitemap-unescaped-percent.md.
 
