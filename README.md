@@ -73,6 +73,10 @@ If you already have a local `grokipedia_scrape.ndjson` file (e.g. from an academ
 uv run grokipedia2zim build-from-ndjson /path/to/grokipedia_scrape.ndjson --output output/grokipedia_v0.1.zim
 ```
 
+## Known issue: unescaped percent signs in sitemaps
+
+Grokipedia sitemap loc values sometimes contain a literal percent sign (for example 99% Invisible). The origin returns HTTP 400 for that URL and HTTP 200 when the percent sign is encoded as %25. The fetcher encodes the slug before each request. The affected titles and the note to send xAI are in docs/sitemap-unescaped-percent.md.
+
 ## License
 
 MIT — applies to this toolkit's source code only.

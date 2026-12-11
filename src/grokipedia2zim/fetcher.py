@@ -6,6 +6,7 @@ import asyncio
 import signal
 import time
 from datetime import datetime, timezone
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 from rich.console import Console
@@ -22,6 +23,21 @@ from .cleaner import extract_clean_article
 from .db import ArchiveDB
 
 USER_AGENT = "grokipedia2zim/0.1 (personal offline archive)"
+
+def article_request_url(slug: str, stored_url: str) -> str:
+    """Build a fetchable article URL from the decoded sitemap slug.
+
+    Grokipedia sitemap <loc> values contain a literal % for titles
+    such as 99% Invisible (/page/99%_Invisible). That is not a valid
+    URL, and the origin returns HTTP 400. Percent-encode the slug
+    (% -> %25). / and a few title characters Grokipedia accepts
+    raw are left as-is.
+    """
+    parts = urlsplit(stored_url or "")
+    path = "/page/" + quote(slug, safe="/()$&")
+    return urlunsplit((parts.scheme or "https", parts.netloc or "grokipedia.com", path, "", ""))
+
+
 console = Console()
 
 
@@ -190,7 +206,7 @@ async def fetch_articles(
                         break
 
                     try:
-                        resp = await client.get(url)
+                        resp = await client.get(article_request_url(slug, url))
                         ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
                         if resp.status_code == 200:
