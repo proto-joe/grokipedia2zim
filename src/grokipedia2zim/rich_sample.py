@@ -6,8 +6,9 @@ This does not change the full archive. It re-fetches a few live pages.
 from __future__ import annotations
 
 import html as html_lib
+import re
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import httpx
 from bs4 import BeautifulSoup, Comment, Tag
@@ -122,6 +123,44 @@ def _drop_chrome(root: Tag) -> None:
         tag.decompose()
 
 
+def _offline_page(href: str) -> tuple[str, str] | None:
+    """Return the decoded article id if this link points at a Grokipedia page."""
+    path = href
+    for prefix in ("https://grokipedia.com/page/", "http://grokipedia.com/page/", "/page/"):
+        if path.startswith(prefix):
+            path = path[len(prefix):]
+            break
+    else:
+        return None
+    frag = ""
+    if "#" in path:
+        path, frag = path.split("#", 1)
+        frag = "#" + frag
+    if "?" in path:
+        path = path.split("?", 1)[0]
+    return unquote(path), frag
+
+
+def _norm_frag(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", unquote(value).lower()).strip("-")
+
+
+def _fix_anchors(root: Tag) -> None:
+    by_norm = {}
+    for tag in root.find_all(id=True):
+        by_norm.setdefault(_norm_frag(tag["id"]), tag["id"])
+    for link in root.find_all("a", href=True):
+        href = link["href"]
+        if "#" not in href:
+            continue
+        base, frag = href.split("#", 1)
+        if root.find(id=frag):
+            continue
+        fixed = by_norm.get(_norm_frag(frag))
+        if fixed:
+            link["href"] = f"{base}#{fixed}" if base else f"#{fixed}"
+
+
 def _keep_class(tag: Tag) -> str:
     classes = tag.get("class") or []
     if "infobox" in classes:
@@ -164,13 +203,11 @@ def _clean(html: str, slug: str, image_map: dict[str, str]) -> tuple[str, str]:
             value = tag.get(key)
             if isinstance(value, str) and value:
                 new_attrs[key] = value
-        if "href" in new_attrs and new_attrs["href"].startswith("/page/"):
-            target = new_attrs["href"][len("/page/") :]
-            frag = ""
-            if "#" in target:
-                target, frag = target.split("#", 1)
-                frag = "#" + frag
-            new_attrs["href"] = article_href(target, slug) + frag
+        if "href" in new_attrs:
+            offline = _offline_page(new_attrs["href"])
+            if offline is not None:
+                target, frag = offline
+                new_attrs["href"] = article_href(target, slug) + frag
         if tag.name == "ol" and tag.find(class_="ref-row"):
             new_attrs["class"] = "references"
         if tag.name == "img" and "src" in new_attrs:
@@ -185,6 +222,7 @@ def _clean(html: str, slug: str, image_map: dict[str, str]) -> tuple[str, str]:
     for tag in list(root.find_all(["div", "span"])):
         if not tag.contents and not tag.get("id") and not tag.get("class"):
             tag.decompose()
+    _fix_anchors(root)
 
     body = "".join(str(child) for child in root.contents).strip()
     return title, wrap_page_html(title, body, slug)
@@ -215,6 +253,25 @@ def _download_images(urls: list[str]) -> dict[str, tuple[str, bytes]]:
             saved[url] = (f"./assets/img/{name}", mime, response.content)
             print("image", name, len(response.content))
     return saved
+
+
+def process_page(html: str, slug: str, image_dir: Path) -> tuple[str, str]:
+    """Clean one live page and store its images under ``image_dir``."""
+    soup = BeautifulSoup(html, "lxml")
+    urls = []
+    for img in soup.find_all("img"):
+        src = img.get("src") or ""
+        if src.startswith("https://assets.grokipedia.com/") and src not in urls:
+            urls.append(src)
+    downloaded = _download_images(urls)
+    image_dir.mkdir(parents=True, exist_ok=True)
+    image_map = {}
+    for url, (local, _mime, blob) in downloaded.items():
+        dest = image_dir / local.rsplit("/", 1)[-1]
+        if not dest.exists():
+            dest.write_bytes(blob)
+        image_map[url] = local
+    return _clean(html, slug, image_map)
 
 
 def main() -> None:

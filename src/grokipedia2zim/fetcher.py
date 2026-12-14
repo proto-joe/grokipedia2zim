@@ -20,6 +20,7 @@ from rich.progress import (
 )
 
 from .cleaner import extract_clean_article
+from .rich_sample import process_page
 from .db import ArchiveDB
 
 USER_AGENT = "grokipedia2zim/0.1 (personal offline archive)"
@@ -226,7 +227,7 @@ async def fetch_articles(
                         if resp.status_code == 200:
                             await bucket.on_success()
                             title, clean_html = await asyncio.to_thread(
-                                extract_clean_article, resp.text, slug
+                                process_page, resp.text, slug, db.data_dir / "images"
                             )
                             res = ("ok", slug, title, clean_html, ts)
                             break
