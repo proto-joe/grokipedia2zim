@@ -8,7 +8,7 @@ import signal
 import time
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timezone
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 from rich.console import Console
@@ -32,27 +32,41 @@ USER_AGENT = "grokipedia2zim/0.1 (personal offline archive)"
 # raw) and 2,239 of 2,337 not-found rows whose title contained ?, /, #, or
 # %. Report and examples: docs/sitemap-unescaped-percent.md.
 def article_request_url(slug: str, stored_url: str) -> str:
-    """Build a fetchable article URL from the raw sitemap loc.
+    """Build a fetchable article URL from the article title.
 
-    Grokipedia sitemap <loc> values leave reserved characters raw inside the
-    article title. A literal % is an invalid escape (HTTP 400). A literal ?
-    is parsed as the start of a query string, and a literal / is parsed as
-    another path segment, so the origin returns HTTP 404 for a page that
-    exists. Percent-encode those characters. Parentheses, apostrophes,
-    commas, ampersands, and a few other title characters are left as-is
-    because Grokipedia serves them that way.
+    Use the slug, not the stored sitemap loc. Some stored locs are already
+    percent-encoded, and quoting them again turns ``%2F`` into ``%252F``.
+    Encode only characters the origin treats as URL syntax. Leave unicode,
+    plus signs, parentheses, apostrophes, and existing ``%HH`` sequences.
     """
     raw = stored_url or ""
     marker = "/page/"
     idx = raw.find(marker)
-    if idx == -1:
-        base = "https://grokipedia.com"
-        title = slug
-    else:
-        base = raw[:idx]
-        title = raw[idx + len(marker) :] or slug
-    encoded = quote(title, safe="()$&',;!=")
-    return f"{base}{marker}{encoded}"
+    base = raw[:idx] if idx != -1 else "https://grokipedia.com"
+    title = slug or (raw[idx + len(marker) :] if idx != -1 else "")
+    encoded: list[str] = []
+    i = 0
+    while i < len(title):
+        if (
+            title[i] == "%"
+            and i + 2 < len(title)
+            and all(ch in "0123456789abcdefABCDEF" for ch in title[i + 1 : i + 3])
+        ):
+            encoded.append(title[i : i + 3])
+            i += 3
+            continue
+        encoded.append(
+            {
+                "%": "%25",
+                "?": "%3F",
+                "#": "%23",
+                "/": "%2F",
+                '"': "%22",
+                " ": "%20",
+            }.get(title[i], title[i])
+        )
+        i += 1
+    return f"{base}{marker}{''.join(encoded)}"
 
 
 console = Console()
