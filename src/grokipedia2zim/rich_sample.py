@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import html as html_lib
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -94,9 +95,12 @@ ol.references {
   font-size: 0.84rem;
 }
 .ref-num { color: var(--muted); text-decoration: none; }
+li.ref-row div > a + span::before { content: " ("; }
+li.ref-row div > a + span::after { content: ")"; }
+li.ref-row div > a + span { color: var(--muted); }
 """
 
-ROOT = Path(".")
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def _flatten_citations(root: Tag) -> None:
@@ -172,7 +176,10 @@ def _keep_class(tag: Tag) -> str:
 
 
 def _clean(html: str, slug: str, image_map: dict[str, str]) -> tuple[str, str]:
-    soup = BeautifulSoup(html, "lxml")
+    return _clean_soup(BeautifulSoup(html, "lxml"), slug, image_map)
+
+
+def _clean_soup(soup: BeautifulSoup, slug: str, image_map: dict[str, str]) -> tuple[str, str]:
     title = ""
     h1 = soup.find("h1")
     if h1:
@@ -228,30 +235,46 @@ def _clean(html: str, slug: str, image_map: dict[str, str]) -> tuple[str, str]:
     return title, wrap_page_html(title, body, slug)
 
 
-def _download_images(urls: list[str]) -> dict[str, tuple[str, bytes]]:
-    saved: dict[str, tuple[str, bytes]] = {}
+def _image_record(url: str, content: bytes) -> tuple[str, str, bytes]:
+    name = Path(urlparse(url).path).name or "image"
+    suffix = Path(name).suffix.lower()
+    mime = {
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+    }.get(suffix, "application/octet-stream")
+    return f"./assets/img/{name}", mime, content
+
+
+def _download_one(client: httpx.Client, url: str) -> tuple[str, tuple[str, str, bytes] | None]:
+    try:
+        response = client.get(url)
+        response.raise_for_status()
+    except httpx.HTTPError as exc:
+        print("image skip", url, exc, flush=True)
+        return url, None
+    return url, _image_record(url, response.content)
+
+
+def _download_images(urls: list[str]) -> dict[str, tuple[str, str, bytes]]:
+    targets = [url for url in urls if urlparse(url).netloc == "assets.grokipedia.com"]
+    saved: dict[str, tuple[str, str, bytes]] = {}
+    if not targets:
+        return saved
     headers = {"User-Agent": "grokipedia2zim/0.1 (personal offline archive)"}
     with httpx.Client(headers=headers, timeout=30.0, follow_redirects=True) as client:
-        for url in urls:
-            host = urlparse(url).netloc
-            if host != "assets.grokipedia.com":
-                continue
-            name = Path(urlparse(url).path).name or "image"
-            try:
-                response = client.get(url)
-                response.raise_for_status()
-            except httpx.HTTPError as exc:
-                print("image skip", url, exc)
-                continue
-            suffix = Path(name).suffix.lower()
-            mime = {
-                ".jpg": "image/jpeg",
-                ".jpeg": "image/jpeg",
-                ".png": "image/png",
-                ".webp": "image/webp",
-            }.get(suffix, "application/octet-stream")
-            saved[url] = (f"./assets/img/{name}", mime, response.content)
-            print("image", name, len(response.content))
+        if len(targets) == 1:
+            results = [_download_one(client, targets[0])]
+        else:
+            workers = min(8, len(targets))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                results = list(pool.map(lambda url: _download_one(client, url), targets))
+    for url, record in results:
+        if record is not None:
+            saved[url] = record
+    total = sum(len(blob) for _local, _mime, blob in saved.values())
+    print(f"images {len(saved)}/{len(targets)} {total}", flush=True)
     return saved
 
 
@@ -264,6 +287,7 @@ def process_page(html: str, slug: str, image_dir: Path) -> tuple[str, str]:
         if src.startswith("https://assets.grokipedia.com/") and src not in urls:
             urls.append(src)
     downloaded = _download_images(urls)
+    image_dir = Path(image_dir)
     image_dir.mkdir(parents=True, exist_ok=True)
     image_map = {}
     for url, (local, _mime, blob) in downloaded.items():
@@ -271,7 +295,7 @@ def process_page(html: str, slug: str, image_dir: Path) -> tuple[str, str]:
         if not dest.exists():
             dest.write_bytes(blob)
         image_map[url] = local
-    return _clean(html, slug, image_map)
+    return _clean_soup(soup, slug, image_map)
 
 
 def main() -> None:

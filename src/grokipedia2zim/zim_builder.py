@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Iterable
 from .zimurl import article_href, article_path, stylesheet_href
 
-from libzim.writer import Creator, Hint, Item, StringProvider
+from libzim.writer import Compression, Creator, Hint, Item, StringProvider
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 
 from . import __version__
@@ -45,9 +45,11 @@ class _StaticItem(Item):
         return StringProvider(self._content)
 
     def get_hints(self) -> dict[Hint, int]:
+        # Leave blobs uncompressed. Nomad's Kiwix reports
+        # "Data corruption detected" for articles packed later in a zstd cluster.
         return {
             Hint.FRONT_ARTICLE: 1 if self._front_article else 0,
-            Hint.COMPRESS: 1 if self._mimetype.startswith("text/") else 0,
+            Hint.COMPRESS: 0,
         }
 
 
@@ -72,6 +74,22 @@ def _render_index_page(total_articles: int, sample_links: list[tuple[str, str]],
     return wrap_page_html("Grokipedia", body)
 
 
+def _image_names(html: str) -> list[str]:
+    names: list[str] = []
+    needle = "assets/img/"
+    start = 0
+    while True:
+        i = html.find(needle, start)
+        if i < 0:
+            return names
+        j = i + len(needle)
+        k = j
+        while k < len(html) and html[k] not in "\"' <":
+            k += 1
+        names.append(html[j:k])
+        start = k
+
+
 def _write_zim(
     output_path: Path,
     articles_iter: Iterable[tuple[str, str, str]],
@@ -80,6 +98,7 @@ def _write_zim(
     description: str,
     workers: int = 8,
     fulltext_index: bool = True,
+    image_dir: Path | None = None,
 ) -> int:
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -92,6 +111,8 @@ def _write_zim(
     creator = Creator(str(output_path))
     creator.config_nbworkers(workers)
     creator.config_indexing(fulltext_index, "eng")
+    creator.config_compression(Compression.none)
+    image_names: set[str] = set()
 
     with creator:
         creator.set_mainpath("index.html")
@@ -102,7 +123,7 @@ def _write_zim(
         creator.add_metadata("Date", today)
         creator.add_metadata("Description", description)
         creator.add_metadata("Language", "eng")
-        creator.add_metadata("Tags", "_category:encyclopedia;_pictures:no")
+        creator.add_metadata("Tags", "_category:encyclopedia;_pictures:yes")
         creator.add_metadata("Scraper", f"grokipedia2zim {__version__}")
         creator.add_illustration(_icon_png(), 48)
 
@@ -136,7 +157,12 @@ def _write_zim(
                     'href="../assets/style.css"',
                     f'href="{stylesheet_href(slug)}"',
                     1,
+                ).replace(
+                    'href="./assets/style.css"',
+                    f'href="{stylesheet_href(slug)}"',
+                    1,
                 )
+                image_names.update(_image_names(full_html))
                 creator.add_item(
                     _StaticItem(
                         path=path,
@@ -150,6 +176,28 @@ def _write_zim(
                 if len(sample_links) < 40:
                     sample_links.append((slug, art_title))
                 progress.advance(task)
+
+        if image_dir is not None:
+            for name in sorted(image_names):
+                src = image_dir / name
+                if not src.is_file():
+                    continue
+                suffix = src.suffix.lower()
+                mime = {
+                    ".jpg": "image/jpeg",
+                    ".jpeg": "image/jpeg",
+                    ".png": "image/png",
+                    ".webp": "image/webp",
+                }.get(suffix, "application/octet-stream")
+                creator.add_item(
+                    _StaticItem(
+                        path=f"assets/img/{name}",
+                        title="",
+                        content=src.read_bytes(),
+                        mimetype=mime,
+                        front_article=False,
+                    )
+                )
 
         index_html = _render_index_page(count, sample_links, today)
         creator.add_item(
@@ -183,7 +231,8 @@ def build_zim_from_db(
         articles_iter=db.iter_articles(limit=limit),
         total_hint=total,
         title="Grokipedia",
-        description=f"Self-built offline archive of {total:,} Grokipedia articles (no images).",
+        description=f"Self-built offline archive of {total:,} Grokipedia articles.",
+        image_dir=db.data_dir / "images",
         workers=workers,
         fulltext_index=fulltext_index,
     )

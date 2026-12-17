@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import multiprocessing as mp
 import signal
 import time
+from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timezone
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -128,6 +130,8 @@ async def fetch_articles(
     limit: int | None = None,
     batch_size: int = 100,
     retry_errors: bool = False,
+    clean_pool: ProcessPoolExecutor | None = None,
+    min_rate: float = 1.0,
 ) -> dict[str, int]:
     """Fetch pending URLs from `db` using a continuous worker pool + adaptive rate limiting."""
     stop_event = asyncio.Event()
@@ -152,7 +156,9 @@ async def fetch_articles(
         console.print("[green]Nothing pending to fetch![/green]")
         return {"fetched": 0, "not_found": 0, "errors": 0, "throttles": 0}
 
-    bucket = AdaptiveTokenBucket(initial_rate=rate, min_rate=1.0, max_rate=max_rate)
+    image_dir = db.data_dir / "images"
+    progress_path = db.data_dir / "fetch-progress.log"
+    bucket = AdaptiveTokenBucket(initial_rate=rate, min_rate=min_rate, max_rate=max_rate)
     backoff_until = 0.0
     backoff_lock = asyncio.Lock()
 
@@ -226,9 +232,14 @@ async def fetch_articles(
 
                         if resp.status_code == 200:
                             await bucket.on_success()
-                            title, clean_html = await asyncio.to_thread(
-                                process_page, resp.text, slug, db.data_dir / "images"
-                            )
+                            if clean_pool is not None:
+                                title, clean_html = await loop.run_in_executor(
+                                    clean_pool, process_page, resp.text, slug, image_dir
+                                )
+                            else:
+                                title, clean_html = await asyncio.to_thread(
+                                    process_page, resp.text, slug, image_dir
+                                )
                             res = ("ok", slug, title, clean_html, ts)
                             break
 
@@ -318,6 +329,12 @@ async def fetch_articles(
                             in_flight_slugs.discard(slug)
                         err_buf.clear()
                     last_flush = time.monotonic()
+                    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                    with progress_path.open("a", encoding="utf-8") as fh:
+                        fh.write(
+                            f"{stamp} ok={fetched} nf={not_found} err={errors} "
+                            f"rate={bucket.rate:.2f} throttles={bucket.throttle_events}\n"
+                        )
 
                 while True:
                     try:

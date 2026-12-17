@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import multiprocessing as mp
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import click
@@ -66,6 +68,18 @@ def cmd_sync_urls(ctx: click.Context, concurrency: int, max_sitemaps: int | None
 @click.option("--limit", type=int, default=None, help="Stop after fetching N articles.")
 @click.option("--batch-size", default=50, show_default=True, help="SQLite commit batch size.")
 @click.option("--retry-errors", is_flag=True, help="Include previously failed URLs.")
+@click.option(
+    "--clean-workers",
+    default=8,
+    show_default=True,
+    help="OS processes that clean HTML. Forked before the database opens.",
+)
+@click.option(
+    "--min-rate",
+    default=8.0,
+    show_default=True,
+    help="Floor for auto-throttle. Stays at least this fast after timeouts.",
+)
 @click.pass_context
 def cmd_fetch(
     ctx: click.Context,
@@ -75,8 +89,16 @@ def cmd_fetch(
     limit: int | None,
     batch_size: int,
     retry_errors: bool,
+    clean_workers: int,
+    min_rate: float,
 ) -> None:
     """Fetch pending articles slowly and steadily into articles.db (resumable)."""
+    # Fork cleaners before sqlite opens. A forked copy of an open database
+    # connection can close it out from under the parent.
+    clean_pool = ProcessPoolExecutor(
+        max_workers=max(1, clean_workers),
+        mp_context=mp.get_context("fork"),
+    )
     db = ArchiveDB(ctx.obj["data_dir"])
     try:
         summary = asyncio.run(
@@ -88,6 +110,8 @@ def cmd_fetch(
                 limit=limit,
                 batch_size=batch_size,
                 retry_errors=retry_errors,
+                clean_pool=clean_pool,
+                min_rate=min_rate,
             )
         )
         console.print(
@@ -98,6 +122,7 @@ def cmd_fetch(
         )
     finally:
         db.close()
+        clean_pool.shutdown(wait=True)
 
 
 @cli.command("status")

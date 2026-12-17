@@ -118,6 +118,74 @@ sup { font-size: 0.75em; line-height: 0; }
   font-size: 0.8rem;
   color: var(--muted);
 }
+strong, b, .font-bold { font-weight: 700; }
+.font-medium { font-weight: 600; }
+em, i, .italic { font-style: italic; }
+.font-serif { font-family: Georgia, "Iowan Old Style", Palatino, serif; }
+aside.infobox {
+  float: right;
+  clear: right;
+  width: min(280px, 100%);
+  margin: 0 0 1.1rem 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+  font-size: 0.84rem;
+}
+aside.infobox figure { margin: 0; }
+aside.infobox img { display: block; width: 100%; height: auto; }
+aside.infobox figcaption {
+  padding: 0.45rem 0.7rem 0.6rem;
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.75rem;
+  line-height: 1.35;
+}
+.ib-row {
+  display: grid;
+  grid-template-columns: 92px 1fr;
+  gap: 0.35rem 0.6rem;
+  padding: 0.35rem 0.75rem;
+  border-top: 1px solid var(--border);
+}
+.ib-row dt { font-weight: 600; }
+.ib-row dd { margin: 0; }
+figure { margin: 1rem 0; }
+figcaption {
+  margin-top: 0.35rem;
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+img { max-width: 100%; height: auto; }
+thead th { background: var(--surface); }
+aside.infobox > div:first-child {
+  text-align: center;
+  font-weight: 600;
+  padding: 0.55rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+ol.references {
+  margin-top: 0.5rem;
+  padding-left: 0;
+  list-style: none;
+  column-count: 2;
+  column-gap: 2rem;
+}
+.ref-row {
+  display: grid;
+  grid-template-columns: 2rem 1fr;
+  gap: 0.4rem 0.6rem;
+  break-inside: avoid;
+  padding: 0.45rem 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.84rem;
+}
+.ref-num { color: var(--muted); text-decoration: none; }
+li.ref-row div > a + span::before { content: " ("; }
+li.ref-row div > a + span::after { content: ")"; }
+li.ref-row div > a + span { color: var(--muted); }
 """.strip()
 
 _REMOVE_TAGS = {"script", "style", "noscript", "button", "svg", "iframe", "form", "input", "nav"}
