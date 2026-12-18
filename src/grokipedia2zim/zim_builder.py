@@ -74,6 +74,44 @@ def _render_index_page(total_articles: int, sample_links: list[tuple[str, str]],
     return wrap_page_html("Grokipedia", body)
 
 
+def _unique_title(title: str, slug: str, used: set[str]) -> str:
+    """Title stored in the ZIM index, not the article heading.
+
+    Libzim aborts the whole archive if one title contains more than 240
+    characters that Xapian will not index, which includes a single overlong
+    word and a paragraph of punctuation. A few saved titles are whole
+    paragraphs. Keep the index title short, and disambiguate repeats.
+    """
+    base = " ".join((title or "").replace("_", " ").split())
+    if not base:
+        base = slug.replace("_", " ")
+    if len(base) > 160:
+        base = base[:160].rsplit(" ", 1)[0] or base[:160]
+
+    def clip(text: str) -> str:
+        text = " ".join(text.split())
+        return text[:180]
+
+    candidate = base
+    folded = candidate.casefold()
+    if folded in used:
+        extra = " ".join(slug.replace("_", " ").split())
+        candidate = clip(f"{base} ({extra})")
+        folded = candidate.casefold()
+    n = 2
+    stem = candidate[:160]
+    while folded in used:
+        candidate = clip(f"{stem} {n}")
+        folded = candidate.casefold()
+        n += 1
+        if n > 1000:
+            candidate = clip(f"{stem} {slug} {n}")
+            folded = candidate.casefold()
+            break
+    used.add(folded)
+    return candidate
+
+
 def _image_names(html: str) -> list[str]:
     names: list[str] = []
     needle = "assets/img/"
@@ -105,6 +143,7 @@ def _write_zim(
     today = date.today().isoformat()
 
     seen_paths: set[str] = set()
+    used_titles: set[str] = set()
     sample_links: list[tuple[str, str]] = []
     count = 0
 
@@ -166,7 +205,7 @@ def _write_zim(
                 creator.add_item(
                     _StaticItem(
                         path=path,
-                        title=art_title,
+                        title=_unique_title(art_title, slug, used_titles),
                         content=full_html,
                         mimetype="text/html",
                         front_article=True,
