@@ -13,7 +13,8 @@ from libzim.writer import Compression, Creator, Hint, Item, StringProvider
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 
 from . import __version__
-from .cleaner import STYLESHEET, wrap_page_html
+from .cleaner import STYLESHEET
+from .homepage import render_homepage
 from .db import ArchiveDB
 
 class _StaticItem(Item):
@@ -57,21 +58,6 @@ def _icon_png() -> bytes:
     """48px Grokipedia mark from the site favicon (white Grok G on black)."""
     return (Path(__file__).parent / "assets" / "icon-48.png").read_bytes()
 
-
-def _render_index_page(total_articles: int, sample_links: list[tuple[str, str]], build_date: str) -> str:
-    items_html = "\n".join(
-        f'  <li><a href="{article_href(slug)}">{html_lib.escape(title)}</a></li>'
-        for slug, title in sample_links
-    )
-    body = (
-        "<h1>Grokipedia (Offline Archive)</h1>\n"
-        f"<p>This offline ZIM archive contains <strong>{total_articles:,}</strong> articles, "
-        f"built on <strong>{build_date}</strong> using <code>grokipedia2zim</code>.</p>\n"
-        "<p>Use the Kiwix search bar above to search by title or full text across all articles.</p>\n"
-        "<h2>Sample Articles</h2>\n"
-        f"<ul>\n{items_html}\n</ul>\n"
-    )
-    return wrap_page_html("Grokipedia", body)
 
 
 def _unique_title(title: str, slug: str, used: set[str]) -> str:
@@ -144,7 +130,6 @@ def _write_zim(
 
     seen_paths: set[str] = set()
     used_titles: set[str] = set()
-    sample_links: list[tuple[str, str]] = []
     count = 0
 
     creator = Creator(str(output_path))
@@ -212,8 +197,6 @@ def _write_zim(
                     )
                 )
                 count += 1
-                if len(sample_links) < 40:
-                    sample_links.append((slug, art_title))
                 progress.advance(task)
 
         if image_dir is not None:
@@ -238,7 +221,7 @@ def _write_zim(
                     )
                 )
 
-        index_html = _render_index_page(count, sample_links, today)
+        index_html = render_homepage(count, today)
         creator.add_item(
             _StaticItem(
                 path="index.html",
